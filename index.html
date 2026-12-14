@@ -31,6 +31,8 @@
   .card p { font-size: 16px; line-height: 1.7; margin: 0; }
   .card p.more { margin-top: 10px; color: #777; font-size: 15px; }
   .dig { align-self: flex-start; margin-top: 12px; border: 0; background: none; color: #0f172a; font: inherit; font-size: 13px; font-weight: 600; padding: 4px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+  .reveal { align-self: flex-start; }
+  .card [hidden] { display: none; }
   .src { margin-top: auto; padding-top: 16px; font-size: 12px; color: #999; line-height: 1.6; }
   .src a { color: #0f172a; }
   .flip { animation: flip .16s ease-out; }
@@ -82,6 +84,7 @@
     <div class="meta">
       <span id="count"></span>
       <div class="acts">
+        <button class="act" id="hide" type="button" aria-pressed="false">뜻 가리기</button>
         <button class="act" id="mark" type="button" aria-pressed="false">SAVE</button>
       </div>
     </div>
@@ -117,7 +120,8 @@ provider.setCustomParameters({ prompt: "select_account" });
 setPersistence(auth, browserLocalPersistence).catch(() => {});
 
 const SEED = [];  // data/items.json 을 못 읽을 때를 위한 빈 값
-const CATS = ["가볍게", "전체", "잡학", "황당실화", "흑역사", "괴담", "착각", "인터넷", "미스터리", "미제사건", "고대문명", "사건사고", "영화", "과학", "역사", "인물", "미학", "고전문학", "문학", "IT", "AI·미래", "로봇", "바이오", "반도체", "뇌과학", "신소재"];
+const WORDS = ["영단어", "사자성어", "속담", "세계단어", "경제용어"];
+const CATS = ["가볍게", "단어공부", ...WORDS, "전체", "잡학", "황당실화", "흑역사", "괴담", "착각", "인터넷", "미스터리", "미제사건", "고대문명", "사건사고", "영화", "과학", "역사", "인물", "미학", "고전문학", "문학", "IT", "AI·미래", "로봇", "바이오", "반도체", "뇌과학", "신소재"];
 // "가볍게" 를 누르면 여기 들어있는 카테고리 글만 나옴 (머리 비우고 보는 것들)
 const LIGHT = ["잡학", "황당실화", "흑역사", "괴담", "착각", "인터넷", "미스터리", "미제사건", "고대문명", "사건사고", "영화", "과학", "역사"];
 
@@ -134,6 +138,7 @@ let pos = -1;
 let seen = new Set(store.get("seen", []));
 let marks = store.get("marks", {});
 let started = false;
+let hideMeaning = store.get("hideMeaning", false);
 
 /* ── 로그인 (이 사이트 전용 로그인. 프로젝트 규칙은 기존 것과 같이 적용됨) ── */
 $("googleLoginBtn").addEventListener("click", async () => {
@@ -199,8 +204,8 @@ async function fetchJson(path){
   return [];
 }
 async function loadData(){
-  const [a, b] = await Promise.all([fetchJson("data/items.json"), fetchJson("data/light.json")]);
-  return a.concat(b);
+  const [a, b, w] = await Promise.all([fetchJson("data/items.json"), fetchJson("data/light.json"), fetchJson("data/words.json")]);
+  return a.concat(b, w);
 }
 function normalize(list){
   const m = new Map();
@@ -212,7 +217,7 @@ function normalize(list){
   return [...m.values()];
 }
 const byId = id => ALL.find(x => x.id === id);
-const inCat = x => cat === "전체" ? true : cat === "가볍게" ? LIGHT.includes(x.c) : x.c === cat;
+const inCat = x => cat === "전체" ? true : cat === "가볍게" ? LIGHT.includes(x.c) : cat === "단어공부" ? WORDS.includes(x.c) : x.c === cat;
 const pool = () => ALL.filter(inCat);
 
 function pickRandom(excludeId){
@@ -221,7 +226,7 @@ function pickRandom(excludeId){
   let fresh = p.filter(x => !seen.has(x.id));
   if (!fresh.length){ p.forEach(x => seen.delete(x.id)); fresh = p.slice(); }
   if (fresh.length > 1) fresh = fresh.filter(x => x.id !== excludeId);
-  if (cat === "전체" || cat === "가볍게"){
+  if (cat === "전체" || cat === "가볍게" || cat === "단어공부"){
     const groups = {};
     fresh.forEach(x => (groups[x.c] = groups[x.c] || []).push(x));
     const keys = Object.keys(groups);
@@ -231,6 +236,10 @@ function pickRandom(excludeId){
   return fresh[Math.floor(Math.random() * fresh.length)];
 }
 function safeUrl(it){
+  if (it.k === "word"){
+    const host = it.c === "영단어" ? "en" : /[\u3040-\u30ff]|侘寂|幽玄/.test(it.t) ? "ja" : (it.c === "사자성어" || it.c === "속담") ? "ko" : "";
+    if (host) return `https://${host}.dict.naver.com/#/search?query=` + encodeURIComponent(it.q || it.t);
+  }
   if (it.url && /^https:\/\//.test(it.url)) return it.url;
   return "https://ko.wikipedia.org/w/index.php?search=" + encodeURIComponent(it.q || it.t);
 }
@@ -261,6 +270,8 @@ function render(animate){
 
   card.append(el("span", "tag", it.c), el("h2", "", it.t), el("p", "", it.b));
 
+  const answer = card.lastChild;
+  let extra = null;
   if (it.more){
     const more = el("p", "more", it.more);
     more.hidden = true;
@@ -273,14 +284,24 @@ function render(animate){
       dig.setAttribute("aria-expanded", String(!more.hidden));
     };
     card.append(dig, more);
+    extra = dig;
+  }
+
+  if (it.k === "word" && hideMeaning){
+    answer.hidden = true;
+    if (extra) extra.hidden = true;
+    const reveal = el("button", "btn reveal", "뜻 보기");
+    reveal.type = "button";
+    reveal.onclick = () => { answer.hidden = false; if (extra) extra.hidden = false; reveal.remove(); };
+    answer.before(reveal);
   }
 
   const src = el("div", "src");
   const date = fmtDate(it.date);
-  src.append(document.createTextNode("출처 " + (it.src || "위키백과 검색") + (date ? " · " + date : "") + " · "));
+  src.append(document.createTextNode(it.k === "word" ? "단어 카드 · " : "출처 " + (it.src || "위키백과 검색") + (date ? " · " + date : "") + " · "));
   const a = document.createElement("a");
   a.href = safeUrl(it); a.target = "_blank"; a.rel = "noopener noreferrer";
-  a.textContent = "원문 보기";
+  a.textContent = it.k === "word" ? "사전·검색에서 확인" : "원문 보기";
   src.append(a);
   if (it.k === "curated"){
     src.append(document.createElement("br"));
@@ -356,6 +377,13 @@ async function init(){
     $("chips").append(b);
   });
   $("rand").onclick = randomJump;
+  $("hide").setAttribute("aria-pressed", String(hideMeaning));
+  $("hide").onclick = () => {
+    hideMeaning = !hideMeaning;
+    store.set("hideMeaning", hideMeaning);
+    $("hide").setAttribute("aria-pressed", String(hideMeaning));
+    render(false);
+  };
   $("next").onclick = next;
   $("prev").onclick = prev;
   $("mark").onclick = () => {
